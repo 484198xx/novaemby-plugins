@@ -71,5 +71,24 @@
         }
       ]
     }
+  ],
+  "skins": [
+    {
+      "id": "atelier",
+      "name": "Atelier · 映室",
+      "description": "带横向导航、电影首页焦点和宽画幅详情的暖色电影馆。",
+      "author": "NovaEmby",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "protocol": 1,
+          "minServerVersion": "0.17.48",
+          "url": "https://github.com/Mzxya/novaemby-plugins/releases/download/skin-atelier-v1.0.0/atelier-1.0.0.zip",
+          "sha256": "4bde453024e338dad5799ad9ed394440dd8e3be0f0111d69c1748eb4a0090f69",
+          "size": 717,
+          "releasedAt": 1796178790
+        }
+      ]
+    }
   ]
 }
