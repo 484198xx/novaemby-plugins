@@ -89,6 +89,23 @@
           "releasedAt": 1796178790
         }
       ]
+    },
+    {
+      "id": "nightline",
+      "name": "Nightline · 冬夜放映",
+      "description": "冬夜列车与彩灯，搭配宽幅焦点、横向继续观看和分库海报墙。",
+      "author": "NovaEmby",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "protocol": 2,
+          "minServerVersion": "0.17.50",
+          "url": "https://github.com/Mzxya/novaemby-plugins/releases/download/skin-nightline-v1.0.0/nightline-1.0.0.zip",
+          "sha256": "918644873bb32af7849778c5e138f35efc3c0cdb701885c12a4ceaef06411bdb",
+          "size": 230871,
+          "releasedAt": 1796195497
+        }
+      ]
     }
   ]
 }
