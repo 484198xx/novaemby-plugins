@@ -21,6 +21,10 @@ https://raw.githubusercontent.com/Mzxya/novaemby-plugins/main/index.json
 
 完整步骤见 **[插件开发教程](docs/插件开发教程.md)**。需要 NovaEmby 增加新能力（插件现在做不到的事），请提 Issue。
 
+**[Skill](Skill/SKILL.md)** 提供从选用能力、编写 manifest 到本地验包的开发流程。网页皮肤的制作、预览和发布见 **[皮肤开发教程](docs/皮肤开发教程.md)**。
+
+使用 Skill 时下载或克隆完整仓库，将 `Skill/` 作为入口加载。保留仓库目录结构可直接读取教程、SDK 和示例。
+
 ## 目录
 
 |路径|内容|
@@ -31,6 +35,8 @@ https://raw.githubusercontent.com/Mzxya/novaemby-plugins/main/index.json
 |`tools/mkrepo/`|打包、维护 index.json、签名的工具|
 |`.github/workflows/release.yml`|检查、测试、发布（推送到 main 时运行；Pull Request 只检查不发布）|
 |`docs/插件开发教程.md`|完整教程|
+|`Skill/`|插件与皮肤开发 Skill|
+|`skins/atelier/`|官方示例皮肤「Atelier · 映室」|
 
 修改插件后**把 manifest 的 version 加一**再推送；版本号没变时不会重新发布。
 
