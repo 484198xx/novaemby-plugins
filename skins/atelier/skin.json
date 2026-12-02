@@ -1,11 +1,12 @@
 {
   "id": "atelier",
   "name": "Atelier · 映室",
-  "version": "1.0.0",
-  "protocol": 1,
+  "version": "1.0.1",
+  "protocol": 2,
   "description": "带横向导航、电影首页焦点和宽画幅详情的暖色电影馆。",
   "author": "NovaEmby",
-  "minServerVersion": "0.17.48",
+  "minServerVersion": "0.17.52",
+  "colorScheme": "dark",
   "light": {
     "background": "#ECE8DF",
     "elevated": "#F8F5EE",
@@ -43,5 +44,8 @@
     "width": 1480,
     "rhythm": 5,
     "radius": 18
+  },
+  "design": {
+    "assets": { "preview": "preview.webp" }
   }
 }

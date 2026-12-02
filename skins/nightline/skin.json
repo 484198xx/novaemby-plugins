@@ -1,11 +1,12 @@
 {
   "id": "nightline",
   "name": "Nightline · 冬夜放映",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "protocol": 2,
-  "description": "冬夜列车与彩灯，搭配宽幅焦点、横向继续观看和分库海报墙。",
+  "description": "深蓝冬夜与列车，搭配渐隐的宽幅焦点、横向继续观看和分库海报墙。",
   "author": "殊途",
-  "minServerVersion": "0.17.50",
+  "minServerVersion": "0.17.52",
+  "colorScheme": "dark",
   "light": {
     "background": "#EEF1F6", "elevated": "#FAFBFE", "surface": "#FFFFFF",
     "mutedSurface": "#E6EBF3", "raisedSurface": "#D7DFED", "text": "#142238",
@@ -27,7 +28,6 @@
     "navigation": ["home", "libraries", "favorites"],
     "carousel": 5, "focusSource": "mixed", "heroAlign": "left", "heroPosition": "center",
     "heroHeight": 480, "motion": "fade", "search": true, "resumeMeta": true, "libraryTitle": true,
-    "cardsPerRow": { "resume": 3, "libraries": 4, "latest": 6 },
-    "assets": { "decoration": "lights.svg", "heroFallback": "winter-station.webp", "preview": "winter-station.webp" }
+    "assets": { "heroFallback": "winter-station.webp", "preview": "preview.webp" }
   }
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 const (
 	maxSkinManifest = 64 << 10
 	maxSkinBundle   = 8 << 20
+	maxSkinCover    = 32 << 10
 )
 
 var skinAssetPath = regexp.MustCompile(`^assets/[a-z0-9][a-z0-9-]{0,48}\.(svg|png|webp|avif|woff2)$`)
@@ -52,24 +54,28 @@ func readSkinManifest(b []byte) (*manifest, error) {
 	return &m, nil
 }
 
-func skinNames(body []byte) (map[string]bool, error) {
+func skinNames(body []byte) (map[string]bool, string, error) {
 	var m struct {
 		Design struct {
 			Assets map[string]string `json:"assets"`
 		} `json:"design"`
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	files := map[string]bool{"skin.json": true}
 	for _, name := range m.Design.Assets {
 		name = "assets/" + name
 		if !skinAssetPath.MatchString(name) {
-			return nil, fmt.Errorf("素材名称无效：%s", name)
+			return nil, "", fmt.Errorf("素材名称无效：%s", name)
 		}
 		files[name] = true
 	}
-	return files, nil
+	cover := m.Design.Assets["preview"]
+	if strings.HasSuffix(cover, ".webp") {
+		return files, "assets/" + cover, nil
+	}
+	return files, "", nil
 }
 
 func skinFileLimit(name string) uint64 {
@@ -90,33 +96,33 @@ func skinFileLimit(name string) uint64 {
 	}
 }
 
-func checkSkinFiles(protocol int, body []byte, files map[string]uint64) error {
+func checkSkinFiles(protocol int, body []byte, files map[string]uint64) (string, error) {
 	if protocol == 1 {
 		if len(files) != 1 || files["skin.json"] == 0 {
-			return errors.New("协议 1 只接受 skin.json")
+			return "", errors.New("协议 1 只接受 skin.json")
 		}
-		return nil
+		return "", nil
 	}
-	expected, err := skinNames(body)
+	expected, cover, err := skinNames(body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var total uint64
 	for name, size := range files {
 		if (!expected[name] && name != "theme.css") || size == 0 || size > skinFileLimit(name) {
-			return fmt.Errorf("皮肤文件未声明或大小不合规：%s", name)
+			return "", fmt.Errorf("皮肤文件未声明或大小不合规：%s", name)
 		}
 		total += size
 	}
 	for name := range expected {
 		if files[name] == 0 {
-			return fmt.Errorf("缺少皮肤文件：%s", name)
+			return "", fmt.Errorf("缺少皮肤文件：%s", name)
 		}
 	}
 	if total > maxSkinBundle || len(files) > 10 {
-		return errors.New("皮肤包超过 8 MiB 或 10 个文件")
+		return "", errors.New("皮肤包超过 8 MiB 或 10 个文件")
 	}
-	return nil
+	return cover, nil
 }
 
 func checkSkinSource(dir string, protocol int, body []byte) error {
@@ -149,7 +155,8 @@ func checkSkinSource(dir string, protocol int, body []byte) error {
 	if err != nil {
 		return err
 	}
-	return checkSkinFiles(protocol, body, files)
+	_, err = checkSkinFiles(protocol, body, files)
+	return err
 }
 
 func zipSkinManifest(entries []*zip.File) (*manifest, error) {
@@ -180,5 +187,30 @@ func zipSkinManifest(entries []*zip.File) (*manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m, checkSkinFiles(m.Protocol, b, files)
+	cover, err := checkSkinFiles(m.Protocol, b, files)
+	if err != nil {
+		return nil, err
+	}
+	if cover == "" || files[cover] > maxSkinCover {
+		return m, nil
+	}
+	for _, file := range entries {
+		if file.Name != cover {
+			continue
+		}
+		preview, err := file.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer preview.Close()
+		data, err := io.ReadAll(io.LimitReader(preview, maxSkinCover+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) <= maxSkinCover {
+			m.skinCover = base64.StdEncoding.EncodeToString(data)
+		}
+		break
+	}
+	return m, nil
 }
