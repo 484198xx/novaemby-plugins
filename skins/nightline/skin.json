@@ -1,10 +1,10 @@
 {
   "id": "nightline",
   "name": "Nightline · 冬夜放映",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "protocol": 2,
   "description": "冬夜列车与彩灯，搭配宽幅焦点、横向继续观看和分库海报墙。",
-  "author": "NovaEmby",
+  "author": "殊途",
   "minServerVersion": "0.17.50",
   "light": {
     "background": "#EEF1F6", "elevated": "#FAFBFE", "surface": "#FFFFFF",
