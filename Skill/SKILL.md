@@ -15,6 +15,6 @@ description: 为 NovaEmby 开发、检查或发布功能插件与网页皮肤。
 
 ## 网页皮肤
 
-1. 从 [`skins/atelier/skin.json`](../skins/atelier/skin.json) 复制，选定明暗配色，以及导航、首页、媒体库网格和影片详情布局。用[皮肤开发教程](../docs/皮肤开发教程.md)核对可用取值和最低宿主版本。
-2. 运行 `go run ./tools/mkrepo check -skin skins/<id>` 和 `go run ./tools/mkrepo build -skin skins/<id>`。检查 ZIP 根目录只有 `skin.json`。在已激活的测试实例上传皮肤，验证桌面与手机预览、明暗模式、全站默认、个人选择和卸载回退。
+1. 按照目标 NovaEmby 版本选择示例。0.17.50 起可从 [Nightline · 冬夜放映](../skins/nightline/skin.json) 使用协议 2 的静态素材、限定 CSS、轮播和可配置区块。旧版从 [Atelier · 映室](../skins/atelier/skin.json) 使用协议 1。用[皮肤开发教程](../docs/皮肤开发教程.md)核对字段和最低宿主版本。
+2. 运行 `go run ./tools/mkrepo check -skin skins/<id>` 和 `go run ./tools/mkrepo build -skin skins/<id>`。检查 ZIP 根目录的 `skin.json`，协议 2 可包含 `theme.css` 和清单声明的 `assets/` 文件。在已激活的测试实例上传皮肤，验证桌面与手机预览、明暗模式、全站默认、个人选择和卸载回退。
 3. 发布时提升 `skin.json` 里的版本号。检查仓库清单的 `skins` 条目、ZIP 下载和校验值，再从皮肤商店安装或更新。

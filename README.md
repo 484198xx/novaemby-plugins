@@ -36,7 +36,8 @@ https://raw.githubusercontent.com/Mzxya/novaemby-plugins/main/index.json
 |`.github/workflows/release.yml`|检查、测试、发布（推送到 main 时运行；Pull Request 只检查不发布）|
 |`docs/插件开发教程.md`|完整教程|
 |`Skill/`|插件与皮肤开发 Skill|
-|`skins/atelier/`|官方示例皮肤「Atelier · 映室」|
+|`skins/atelier/`|协议 1 示例「Atelier · 映室」|
+|`skins/nightline/`|协议 2 示例「Nightline · 冬夜放映」|
 
 修改插件后**把 manifest 的 version 加一**再推送；版本号没变时不会重新发布。
 

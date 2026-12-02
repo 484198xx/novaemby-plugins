@@ -4,13 +4,22 @@ import (
 	"archive/zip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
-const maxSkinManifest = 64 << 10
+const (
+	maxSkinManifest = 64 << 10
+	maxSkinBundle   = 8 << 20
+)
+
+var skinAssetPath = regexp.MustCompile(`^assets/[a-z0-9][a-z0-9-]{0,48}\.(svg|png|webp|avif|woff2)$`)
 
 func readSourceManifest(plugin, skin string) (*manifest, []byte, error) {
 	if skin == "" {
@@ -24,24 +33,141 @@ func readSourceManifest(plugin, skin string) (*manifest, []byte, error) {
 		return nil, nil, err
 	}
 	m, err := readSkinManifest(b)
-	return m, b, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = checkSkinSource(skin, m.Protocol, b); err != nil {
+		return nil, nil, err
+	}
+	return m, b, nil
 }
 
 func readSkinManifest(b []byte) (*manifest, error) {
 	var m manifest
 	if len(b) > maxSkinManifest || json.Unmarshal(b, &m) != nil ||
-		!idRe.MatchString(m.ID) || m.ID == "builtin" || strings.TrimSpace(m.Name) == "" ||
-		!semverRe.MatchString(m.Version) || !semverRe.MatchString(m.MinServerVersion) || m.Protocol != 1 {
-		return nil, errors.New("skin.json 需要合法的 id、name、version、minServerVersion 和 protocol 1")
+		!idRe.MatchString(m.ID) || m.ID == "builtin" || m.Name == "" || !semverRe.MatchString(m.Version) ||
+		!semverRe.MatchString(m.MinServerVersion) || !slices.Contains([]int{1, 2}, m.Protocol) || len(m.Entry) != 0 {
+		return nil, errors.New("skin.json 需要合法的 id、name、version、minServerVersion 和受支持的协议")
 	}
 	return &m, nil
 }
 
-func zipSkinManifest(files []*zip.File) (*manifest, error) {
-	if len(files) != 1 || files[0].Name != "skin.json" || !files[0].Mode().IsRegular() || files[0].UncompressedSize64 > maxSkinManifest {
-		return nil, errors.New("皮肤包的根目录必须仅有 skin.json")
+func skinNames(body []byte) (map[string]bool, error) {
+	var m struct {
+		Design struct {
+			Assets map[string]string `json:"assets"`
+		} `json:"design"`
 	}
-	r, err := files[0].Open()
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	files := map[string]bool{"skin.json": true}
+	for _, name := range m.Design.Assets {
+		name = "assets/" + name
+		if !skinAssetPath.MatchString(name) {
+			return nil, fmt.Errorf("素材名称无效：%s", name)
+		}
+		files[name] = true
+	}
+	return files, nil
+}
+
+func skinFileLimit(name string) uint64 {
+	switch name {
+	case "skin.json":
+		return maxSkinManifest
+	case "theme.css":
+		return 16 << 10
+	default:
+		switch {
+		case strings.HasSuffix(name, ".svg"):
+			return 128 << 10
+		case strings.HasSuffix(name, ".woff2"):
+			return 512 << 10
+		default:
+			return 4 << 20
+		}
+	}
+}
+
+func checkSkinFiles(protocol int, body []byte, files map[string]uint64) error {
+	if protocol == 1 {
+		if len(files) != 1 || files["skin.json"] == 0 {
+			return errors.New("协议 1 只接受 skin.json")
+		}
+		return nil
+	}
+	expected, err := skinNames(body)
+	if err != nil {
+		return err
+	}
+	var total uint64
+	for name, size := range files {
+		if (!expected[name] && name != "theme.css") || size == 0 || size > skinFileLimit(name) {
+			return fmt.Errorf("皮肤文件未声明或大小不合规：%s", name)
+		}
+		total += size
+	}
+	for name := range expected {
+		if files[name] == 0 {
+			return fmt.Errorf("缺少皮肤文件：%s", name)
+		}
+	}
+	if total > maxSkinBundle || len(files) > 10 {
+		return errors.New("皮肤包超过 8 MiB 或 10 个文件")
+	}
+	return nil
+}
+
+func checkSkinSource(dir string, protocol int, body []byte) error {
+	files := map[string]uint64{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if name != "." && (protocol != 2 || name != "assets") {
+				return fmt.Errorf("皮肤目录不支持 %s", name)
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("皮肤只接受普通文件：%s", name)
+		}
+		files[name] = uint64(info.Size())
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return checkSkinFiles(protocol, body, files)
+}
+
+func zipSkinManifest(entries []*zip.File) (*manifest, error) {
+	files := map[string]uint64{}
+	var skin *zip.File
+	for _, file := range entries {
+		if files[file.Name] != 0 || file.UncompressedSize64 == 0 || !file.Mode().IsRegular() {
+			return nil, fmt.Errorf("皮肤 ZIP 有重复文件、空文件或非普通文件：%s", file.Name)
+		}
+		files[file.Name] = file.UncompressedSize64
+		if file.Name == "skin.json" {
+			skin = file
+		}
+	}
+	if skin == nil || skin.UncompressedSize64 > maxSkinManifest {
+		return nil, errors.New("皮肤 ZIP 的根目录需要 skin.json")
+	}
+	r, err := skin.Open()
 	if err != nil {
 		return nil, err
 	}
@@ -50,5 +176,9 @@ func zipSkinManifest(files []*zip.File) (*manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readSkinManifest(b)
+	m, err := readSkinManifest(b)
+	if err != nil {
+		return nil, err
+	}
+	return m, checkSkinFiles(m.Protocol, b, files)
 }
