@@ -1,20 +1,20 @@
-# 观影档案
+# ReelFootprint · 观影足迹
 
-观影档案是由 [aicf](https://github.com/484198xx) 开发的 NovaEmby 管理员插件。它按账号记录播放历史，展示多人同时观看的进度，并可接入 NextEmby 查看流量与管理服务。
+观影足迹是由 [aicf](https://github.com/484198xx) 开发的 NovaEmby 管理员插件。它按账号记录播放历史，展示多人同时观看的进度，并可接入 NextEmby 查看流量与管理服务。
 
 ## 功能
 
 - **观看概况**　查看实时播放及暂停会话、每日播放时长和流量趋势。
 - **播放时间线**　按用户、片名、类型、日期和播放状态筛选，查看会话详情和完成百分比。
-- **账号流量**　按账号查看 NextEmby 的近 24 小时和近 30 天流量汇总。单次播放使用该账号在播放前后可核对的流量差值估算。缺少样本或无法把增量归到该次会话时留空。
-- **NextEmby 管理**　查看系统状态、活跃会话、缓存及用户。可结束会话，新增、审批、编辑、封禁或删除用户，调整到期时间和用户设置，更新主账号网盘 Cookie，检测挂载点，调整用户组和 IP 锁，测试通知、重置管理员密码及重启服务。
+- **账号流量**　按账号查看 NextEmby 的近 24 小时和近 30 天流量汇总。连续追剧时，将该账号的稳定流量增量按各集播放时长与可用码率分配。账号增量无法结算时，可按本次播放的码率和时长换算。
+- **NextEmby 管理**　查看服务器资源、会话进度、缓存和账号。支持结束会话、修改备注、批量到期和账号管理，以及网盘检测、密码防护、浏览器访问限制、回源设置和服务维护。
 
 ## 安装与配置
 
 需要已激活插件功能的 NovaEmby `0.17.7` 或更新版本，支持 Linux x86_64 和 ARM64。
 
-1. 从[个人版 Release](https://github.com/484198xx/novaemby-viewing-journal/releases/latest)下载插件 ZIP，在 NovaEmby 插件管理中使用「上传安装」，并确认第三方安装提示。
-2. 从 NovaEmby 左侧插件菜单打开「观影档案」。播放记录从插件启用后开始采集。
+1. 在 NovaEmby 插件商店中搜索「观影足迹」。也可从[个人版发布页](https://github.com/484198xx/novaemby-reelfootprint/releases/latest)下载 ZIP，在插件管理中使用「上传安装」。已安装「观影档案」的用户可直接升级并保留配置和播放记录。
+2. 从 NovaEmby 左侧插件菜单打开「观影足迹」。播放记录从插件启用后开始采集。
 3. 需要流量和管理功能时，在插件设置中填写 NovaEmby 可访问的 NextEmby 根地址、管理员用户名和密码。仅接入旧版智能体接口时可配置 Agent Key，可用功能取决于密钥的权限。
 
 ## 数据与访问范围
@@ -29,4 +29,4 @@
 | --- | --- |
 | [![观看概况](screenshots/overview-desktop.png)](screenshots/overview-desktop.png) | [![账号流量](screenshots/account-traffic-desktop.png)](screenshots/account-traffic-desktop.png) |
 
-[每日播放流量](screenshots/playback-traffic-desktop.png) · [手机端 NextEmby 管理](screenshots/nextemby-mobile.png)
+[手机端观看概况](screenshots/overview-mobile.png) · [每日播放流量](screenshots/playback-traffic-desktop.png) · [手机端 NextEmby 管理](screenshots/nextemby-mobile.png)

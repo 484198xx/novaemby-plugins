@@ -1,3 +1,5 @@
+import { hydrateUserAvatars, nextEmbyAvatar, userAvatar } from "./identity.js";
+
 const byId = id => document.getElementById(id);
 const base = new URL(document.baseURI).pathname.replace(/\/$/, "");
 const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -130,6 +132,7 @@ function pumpArt() {
 }
 function enqueueArt(cover) { artQueue.push(cover); pumpArt(); }
 function hydrate(root) {
+  hydrateUserAvatars(root);
   for (const cover of root.querySelectorAll(".artwork[data-item]:not([data-hydrated])")) {
     cover.dataset.hydrated = "";
     if (seen && root !== byId("detail")) seen.observe(cover);
@@ -149,6 +152,29 @@ function filmTitle(record) {
     return [record.seriesName, record.title].filter(Boolean).join(" · ");
   }
   return record.title || "未命名内容";
+}
+
+function playbackSpeedValue(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  const speed = String(value).trim();
+  const numericSpeed = Number(speed);
+  return Number.isFinite(numericSpeed) ? number.format(numericSpeed) : speed;
+}
+
+function liveNetworkMarkup(record) {
+  const session = record.nextEmby;
+  const metrics = [];
+  if (session?.bitrateMbps > 0) {
+    metrics.push(`<span><span class="live-network-label">码率</span><b>${number.format(session.bitrateMbps)} Mbps</b></span>`);
+  }
+  if (session?.limitMbps > 0) {
+    metrics.push(`<span><span class="live-network-label">CDN 限速</span><b>${number.format(session.limitMbps)} Mbps</b></span>`);
+  }
+  const speed = playbackSpeedValue(session?.speed);
+  if (speed) {
+    metrics.push(`<span><span class="live-network-label">速度</span><b>${escape(speed)}</b></span>`);
+  }
+  return metrics.length ? `<small class="live-network">${metrics.join("")}</small>` : "";
 }
 
 function playbackPercent(record) {
@@ -180,7 +206,7 @@ function trafficAmount(megabytes) {
 }
 
 const trafficReasons = {
-  pending: "等待 NextEmby 结算",
+  pending: "等待 NextEmby 结算。连续播放时，在该账号最后一集结束后结算。",
   overlap: "同一账号同时播放，或在结算前已开始下一次播放",
   no_baseline: "没有采集到开播时的账号流量",
   stop_timeout: "播放连接超时，未收到正常退出事件",
@@ -193,10 +219,27 @@ const trafficReasons = {
   no_increase: "结算窗口内未观测到账号流量增加",
   totals_conflict: "近 24 小时与近 7 天的流量增量不一致",
   unsettled: "结算窗口内未取得连续一致的流量增量",
+  missing_playback_time: "缺少播放时长，无法分配账号流量",
 };
 
+const trafficBases = new Map([
+  ["", { label: "账号增量", detail: "来自该账号的流量增量" }],
+  ["account_split", { label: "账号分摊", detail: "按该账号流量分摊" }],
+  ["bitrate", { label: "码率换算", detail: "按本次码率与播放时长换算" }],
+]);
+function trafficBasis(source) {
+  // A single settled session uses an empty source, omitted from stored rows.
+  return trafficBases.get(source ?? "") || { label: "来源未知", detail: "估算来源未知" };
+}
+
 function playbackTrafficText(record) {
-  return trafficAmount(record.trafficEstimateMB) || trafficReasons[record.trafficStatus] ||
+  const amount = trafficAmount(record.trafficEstimateMB);
+  if (amount) {
+    const basis = trafficBasis(record.trafficEstimateSource);
+    const pending = record.trafficStatus === "pending" ? "，待账号流量结算" : "";
+    return `约 ${amount} · ${basis.detail}${pending}`;
+  }
+  return trafficReasons[record.trafficStatus] ||
     (record.endedAt ? "这条记录没有保存流量估算或缺失原因" : "");
 }
 
@@ -204,9 +247,11 @@ function playbackNetwork(record) {
   const session = record.nextEmby;
   if (!state.nextEmbyConfigured && !record.playbackCity && !session && !record.trafficStatus && !record.trafficEstimateMB) return [];
   const route = [session?.mode === "omni" ? "NextFind 超维搜索" : "", sources[session?.source]].filter(Boolean).join(" · ");
+  const speed = playbackSpeedValue(session?.speed);
   return [
     ["播放地（IP 归属地）", record.playbackCity || "未采集"],
     ["视频码率", session?.bitrateMbps > 0 ? `${number.format(session.bitrateMbps)} Mbps` : ""],
+    ["速度", speed],
     ["CDN 限速", session?.limitMbps > 0 ? `${number.format(session.limitMbps)} Mbps` : ""],
     ["播放线路", route], ["客户端版本", session?.appVersion],
   ].filter(([, value]) => value);
@@ -215,7 +260,11 @@ function playbackNetwork(record) {
 function filmTraffic(record) {
   if (!record.endedAt) return "";
   const amount = trafficAmount(record.trafficEstimateMB);
-  if (amount) return `<span class="film-traffic">本次约 <b>${escape(amount)}</b></span>`;
+  if (amount) {
+    const basis = trafficBasis(record.trafficEstimateSource);
+    const pending = record.trafficStatus === "pending" ? " · 待结算" : "";
+    return `<span class="film-traffic"><b>约 ${escape(amount)}</b> <span class="traffic-basis">${basis.label}${pending}</span></span>`;
+  }
   if (!state.nextEmbyConfigured && !record.trafficStatus) return "";
   const status = record.trafficStatus === "pending" ? "流量结算中" : "无流量估算";
   return `<span class="film-traffic">${status}</span>`;
@@ -225,16 +274,19 @@ function filmRow(record, recent, live = false) {
   const date = fmtDate(record.startedAt, "short");
   const clock = fmtDate(record.startedAt, "clock");
   const title = filmTitle(record);
+  const userName = record.userName || record.userId || "未知用户";
   const meta = live
-    ? [record.userName || record.userId, record.device, record.client].filter(Boolean).join(" · ")
-    : [kinds[record.kind] || "视频", record.userName, !recent && record.device].filter(Boolean).join(" · ");
+    ? [userName, record.device, record.client].filter(Boolean).join(" · ")
+    : [userName, kinds[record.kind] || "视频", !recent && record.device].filter(Boolean).join(" · ");
+  const metaMarkup = `<small class="user-identity film-user">${userAvatar(userName, record.userId)}<span>${escape(meta)}</span></small>`;
+  const liveNetwork = live ? liveNetworkMarkup(record) : "";
   const city = record.playbackCity ? `<small class="film-city">${escape(record.playbackCity)}</small>` : "";
   const percent = live || recent ? playbackPercent(record) : null;
   const percentage = percent === null ? "" : `<span class="film-percent"><span class="sr-only">播放进度 </span>${percent}%</span>`;
   const elapsed = !recent && !live ? `<small>${duration(record.durationSeconds)}</small>` : "";
   return `<button type="button" class="film-row" data-record="${escape(record.id)}">
     ${artwork(record)}
-    <span class="film-info"><strong>${escape(title)}</strong><small>${escape(meta)}</small>${city}</span>
+    <span class="film-info"><strong>${escape(title)}</strong>${metaMarkup}${city}${liveNetwork}</span>
     <span class="film-facts">
       ${live ? "" : `<span class="film-time"><time datetime="${escape(record.startedAt)}">${clock}</time>${recent ? `<small>${date}</small>` : ""}</span>`}
       <span class="film-state"${live ? ` data-state="${escape(record.state)}"` : ""}>${recent ? percentage : ""}<span class="film-status">${states[record.state] || "—"}</span>${live ? percentage : elapsed + filmTraffic(record)}</span>
@@ -405,15 +457,30 @@ function chart(daily) {
 
 let shown = new Map();
 let liveShown = new Map(), liveRequest, liveUser, liveMarkup;
+const compactLive = matchMedia("(max-width: 760px)");
+const liveFilmInfo = new WeakMap();
+let liveDrawerMarkup = "", liveDrawerUsersMarkup = "";
 
 function showLive(rows, message) {
-  const host = byId("activeRows");
-  const users = new Set(rows.map(row => row.userId)).size;
+  const users = new Set(rows.map(row => row.userId || row.userName).filter(Boolean)).size;
   const summary = message || (rows.length ? `${users} 位用户 · ${rows.length} 个会话` : "当前没有活跃播放");
   const label = byId("liveSummary");
   if (label.textContent !== summary) label.textContent = summary;
   liveShown = new Map(rows.map(row => [row.id, row]));
-  const markup = rows.map(row => filmRow(row, false, true)).join("");
+  renderLiveList(rows);
+  if (byId("liveSessions").open) renderLiveDrawer();
+}
+
+function renderLiveList(rows = [...liveShown.values()]) {
+  const host = byId("activeRows");
+  const toggle = byId("liveToggle");
+  const limit = compactLive.matches ? 2 : 3;
+  const hasMore = rows.length > limit;
+  toggle.hidden = !hasMore;
+  toggle.setAttribute("aria-label", `查看全部 ${rows.length} 个播放会话`);
+  if (hasMore) toggle.firstElementChild.textContent = `查看全部 ${rows.length} 个会话`;
+  const visible = rows.slice(0, limit);
+  const markup = visible.map(row => filmRow(row, false, true)).join("");
   if (markup === liveMarkup) return;
   liveMarkup = markup;
 
@@ -424,6 +491,8 @@ function showLive(rows, message) {
   let cursor = host.firstElementChild;
   for (const next of Array.from(template.content.children)) {
     const row = previous.get(next.dataset.record) || next;
+    const nextInfo = next.querySelector(".film-info");
+    const infoMarkup = nextInfo.innerHTML;
     if (row !== next) {
       const cover = row.querySelector(".artwork");
       const nextCover = next.querySelector(".artwork");
@@ -431,12 +500,21 @@ function showLive(rows, message) {
         seen?.unobserve(cover);
         cover.replaceWith(nextCover);
       }
-      for (const selector of [".film-info", ".film-state"]) {
-        const field = row.querySelector(selector);
-        const updated = next.querySelector(selector);
-        if (!field.isEqualNode(updated)) field.replaceWith(updated);
+      if (liveFilmInfo.get(row) !== infoMarkup) {
+        const info = row.querySelector(".film-info");
+        const avatar = info.querySelector(".user-avatar");
+        const nextAvatar = nextInfo.querySelector(".user-avatar");
+        if (avatar.dataset.avatarId === nextAvatar.dataset.avatarId &&
+            avatar.firstElementChild.textContent === nextAvatar.firstElementChild.textContent) {
+          nextAvatar.replaceWith(avatar);
+        }
+        info.replaceWith(nextInfo);
       }
+      const currentState = row.querySelector(".film-state");
+      const nextState = next.querySelector(".film-state");
+      if (!currentState.isEqualNode(nextState)) currentState.replaceWith(nextState);
     }
+    liveFilmInfo.set(row, infoMarkup);
     previous.delete(row.dataset.record);
     if (row !== cursor) host.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
@@ -448,10 +526,134 @@ function showLive(rows, message) {
   host.hidden = !rows.length;
   if (focused && document.activeElement === document.body) {
     const row = Array.from(host.children).find(entry => entry.dataset.record === focused);
-    (row || byId("liveHeading")).focus({ preventScroll: true });
+    (row || (toggle.hidden ? byId("liveHeading") : toggle)).focus({ preventScroll: true });
   }
   hydrate(host);
 }
+
+function liveDrawerSessionTitle(row) {
+  const series = row.seriesName && row.seriesName !== row.title ? row.seriesName : "";
+  const title = series || row.title || "未命名内容";
+  const episode = Number.isInteger(row.seasonNumber) && Number.isInteger(row.episodeNumber)
+    ? `第 ${row.seasonNumber} 季 · 第 ${row.episodeNumber} 集`
+    : Number.isInteger(row.episodeNumber) ? `第 ${row.episodeNumber} 集` : "";
+  const detail = [episode, series && row.title !== series ? row.title : ""].filter(Boolean).join(" · ");
+  return { title, detail };
+}
+
+function liveDrawerGroupRows(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.userId || row.userName || "";
+    if (!groups.has(key)) groups.set(key, { key, userId: row.userId, name: row.userName || row.userId || "未知用户", rows: [] });
+    groups.get(key).rows.push(row);
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+}
+
+function liveDrawerSession(row) {
+  const progress = playbackPercent(row);
+  const { title, detail: episode } = liveDrawerSessionTitle(row);
+  const subtitle = [row.device, row.client, row.playbackCity].filter(Boolean).join(" · ");
+  const state = states[row.state] || "—";
+  const network = liveNetworkMarkup(row);
+  return `<li><button type="button" class="live-session" data-record="${escape(row.id)}">
+    ${artwork(row)}
+    <span class="live-session-info">
+      <strong>${escape(title)}</strong>
+      ${episode ? `<small class="live-episode">${escape(episode)}</small>` : ""}
+      ${subtitle ? `<small>${escape(subtitle)}</small>` : ""}
+      ${network}
+    </span>
+    <span class="live-session-state">
+      <span class="live-status" data-state="${escape(row.state)}">${escape(state)}</span>
+      ${progress === null ? "" : `<span class="live-progress"><progress class="live-progress-track" max="100" value="${progress}" aria-label="${progress}% 播放进度"></progress><span>${progress}%</span></span>`}
+    </span>
+  </button></li>`;
+}
+
+function renderLiveDrawer() {
+  const dialog = byId("liveSessions");
+  if (!dialog.open) return;
+  const rows = [...liveShown.values()];
+  const groups = liveDrawerGroupRows(rows);
+  byId("liveDrawerSummary").textContent = rows.length
+    ? `${groups.length} 位用户 · ${rows.length} 个会话`
+    : "当前没有活跃播放";
+
+  const filter = byId("liveUserFilter");
+  const usersMarkup = ['<option value="">全部用户</option>', ...groups.map(group =>
+    `<option value="${escape(group.key)}">${escape(group.name)}</option>`
+  )].join("");
+  if (usersMarkup !== liveDrawerUsersMarkup) {
+    const selectedUser = filter.value;
+    filter.innerHTML = usersMarkup;
+    filter.value = [...filter.options].some(option => option.value === selectedUser) ? selectedUser : "";
+    liveDrawerUsersMarkup = usersMarkup;
+  }
+
+  const query = byId("liveSearch").value.trim().toLocaleLowerCase("zh-CN");
+  const selectedUser = filter.value;
+  const matches = rows.filter(row => {
+    const fields = [row.userName, row.title, row.seriesName, row.device, row.client, row.playbackCity];
+    return (!selectedUser || (row.userId || row.userName || "") === selectedUser) &&
+      (!query || fields.some(value => String(value || "").toLocaleLowerCase("zh-CN").includes(query)));
+  });
+  const matchedGroups = liveDrawerGroupRows(matches);
+  const markup = matchedGroups.map(group => {
+    const items = group.rows.map(liveDrawerSession).join("");
+    return `<section class="live-user-group">
+      <div class="live-group-heading">
+        ${userAvatar(group.name, group.userId)}
+        <span class="live-group-name">${escape(group.name)}</span>
+        <span class="live-group-count">${group.rows.length} 个会话</span>
+      </div>
+      <ul class="live-session-list">${items}</ul>
+    </section>`;
+  }).join("");
+  byId("liveResultCount").textContent = `显示 ${matches.length} / ${rows.length} 个会话`;
+  byId("liveDrawerEmpty").hidden = matches.length > 0;
+
+  if (markup !== liveDrawerMarkup) {
+    const list = byId("liveDrawerList");
+    const scrollTop = list.scrollTop;
+    const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.record : "";
+    if (seen) for (const cover of list.querySelectorAll("[data-hydrated]")) seen.unobserve(cover);
+    list.innerHTML = markup;
+    list.scrollTop = Math.min(scrollTop, list.scrollHeight);
+    liveDrawerMarkup = markup;
+    hydrate(list);
+    if (focusedId) [...list.querySelectorAll("[data-record]")]
+      .find(row => row.dataset.record === focusedId)?.focus({ preventScroll: true });
+  }
+}
+
+function openLiveDrawer() {
+  const dialog = byId("liveSessions");
+  if (!liveShown.size) return;
+  byId("liveSearch").value = "";
+  byId("liveUserFilter").value = "";
+  liveDrawerMarkup = "";
+  dialog.showModal();
+  renderLiveDrawer();
+  requestAnimationFrame(() => byId("liveSearch").focus({ preventScroll: true }));
+}
+
+compactLive.addEventListener("change", () => renderLiveList());
+byId("liveToggle").onclick = openLiveDrawer;
+byId("closeLiveDrawer").onclick = () => byId("liveSessions").close();
+byId("liveSearch").oninput = renderLiveDrawer;
+byId("liveUserFilter").onchange = renderLiveDrawer;
+byId("liveDrawerList").onclick = event => {
+  const row = event.target.closest("[data-record]");
+  if (row && liveShown.has(row.dataset.record)) detail(liveShown.get(row.dataset.record));
+};
+byId("liveSessions").addEventListener("close", event => {
+  const toggle = byId("liveToggle");
+  const focused = document.activeElement;
+  if (focused !== document.body && focused !== toggle && !event.currentTarget.contains(focused)) return;
+  (toggle.hidden ? byId("liveHeading") : toggle).focus({ preventScroll: true });
+});
 
 async function refreshLive() {
   if (state.screen !== "overview" || document.visibilityState !== "visible") return;
@@ -510,7 +712,10 @@ function renderRecords(data) {
   const filtered = Object.values(state.filters).some(Boolean);
   byId("noRecords").hidden = !!rows.length;
   byId("noRecordsHint").textContent = filtered ? "试试其他关键词或筛选条件。" : "新的观看记录会出现在这里。";
-  byId("emptyReset").hidden = !filtered;
+  const reset = byId("emptyReset");
+  reset.hidden = !filtered;
+  reset.textContent = state.filters.q ? "清除关键词" : "清除筛选";
+  reset.onclick = state.filters.q ? clearKeyword : resetFilters;
   byId("pages").hidden = state.pages < 2;
   byId("pageNumber").textContent = `${state.page} / ${state.pages}`;
   byId("previous").disabled = state.page <= 1;
@@ -541,7 +746,7 @@ function renderAccountTraffic() {
   const query = byId("trafficQuery").value.trim().toLocaleLowerCase("zh-CN");
   const rows = accountRows().map(user => {
     const value = user.stats?.[accountTraffic.period];
-    return { username: user.username, amount: Number.isFinite(value) && value >= 0 ? value : null };
+    return { ...user, amount: Number.isFinite(value) && value >= 0 ? value : null };
   });
   const reported = rows.filter(row => row.amount !== null);
   const sum = reported.reduce((total, row) => total + row.amount, 0);
@@ -553,13 +758,14 @@ function renderAccountTraffic() {
   const list = byId("trafficRows");
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.account : null;
   list.innerHTML = shown.map(row => `<tr>
-    <th scope="row"><button class="inline-link usage-account" type="button" data-account="${escape(row.username)}">${escape(row.username)}</button></th>
+    <th scope="row"><button class="inline-link usage-account user-identity" type="button" data-account="${escape(row.username)}">${nextEmbyAvatar(row.username, row.emby_id, row.avatar_version)}<span>${escape(row.username)}</span></button></th>
     <td class="usage-comparison">${row.amount !== null && peak > 0 ? `<meter class="usage-meter" aria-hidden="true" min="0" max="${peak}" value="${row.amount}"></meter>` : ""}</td>
     <td class="usage-value${row.amount === null ? " muted" : ""}">${escape(accountAmount(row.amount))}</td></tr>`).join("");
   if (focused) Array.from(list.querySelectorAll("button")).find(button => button.dataset.account === focused)?.focus({ preventScroll: true });
   const empty = byId("trafficEmptyList");
   empty.hidden = shown.length > 0;
   empty.textContent = query ? "没有找到匹配的账号。" : "当前没有账号记录。";
+  hydrateUserAvatars(list);
 }
 
 function trafficNotice(text) {
@@ -578,7 +784,7 @@ async function loadAccountTraffic(signal) {
     byId("trafficEmptyList").hidden = true;
     byId("accountTrafficTime").hidden = true;
     byId("accountTrafficTime").removeAttribute("datetime");
-    trafficNotice("在观影档案的插件设置中填写 NextEmby 服务地址、管理员用户名和密码，再点刷新。");
+    trafficNotice("在观影足迹的插件设置中填写 NextEmby 服务地址、管理员用户名和密码，再点刷新。");
     return;
   }
   const { data } = await json(`${base}/agent-api/users-list`, signal, 14000);
@@ -609,7 +815,7 @@ async function loadAccountTraffic(signal) {
 function showAccountProfile(username) {
   const user = accountRows().find(account => account.username === username);
   if (!user) return;
-  byId("trafficProfileTitle").textContent = user.username;
+  byId("trafficProfileTitle").innerHTML = `${nextEmbyAvatar(user.username, user.emby_id, user.avatar_version)}<span>${escape(user.username)}</span>`;
   byId("trafficProfileRemark").textContent = user.remark || "";
   byId("trafficProfileRemark").hidden = !user.remark;
   const rows = Object.entries(accountPeriods).map(([key, label]) => [label, accountAmount(user.stats?.[key])]);
@@ -617,6 +823,7 @@ function showAccountProfile(username) {
   byId("trafficProfileFields").innerHTML = rows.map(([label, value]) =>
     `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join("");
   byId("trafficProfile").showModal();
+  hydrateUserAvatars(byId("trafficProfile"));
   byId("trafficProfile").querySelector(".traffic-profile-content").scrollTop = 0;
 }
 
@@ -727,7 +934,8 @@ function detailMarkup(record, media, unavailable) {
   const title = media?.name || record.title || "未命名内容";
   const tags = [kinds[media?.type || record.kind] || "视频", media?.year, media?.seriesName,
     media?.seasonNumber != null && media?.episodeNumber != null ? `S${media.seasonNumber} E${media.episodeNumber}` : ""].filter(Boolean);
-  const fields = [["观看用户", record.userName], ["播放设备", [record.device, record.client].filter(Boolean).join(" · ")],
+  const userName = record.userName || record.userId || "未知用户";
+  const fields = [["播放设备", [record.device, record.client].filter(Boolean).join(" · ")],
     ["播放时间", `${fmtDate(record.startedAt, "day")} ${fmtDate(record.startedAt, "clock")}`],
     ["片长", media?.runtimeTicks > 0 ? duration(media.runtimeTicks / 1e7) : ""], ["会话时长", duration(record.durationSeconds)]].filter(([, value]) => value);
   const network = playbackNetwork(record);
@@ -740,7 +948,7 @@ function detailMarkup(record, media, unavailable) {
     <p class="muted">${escape(tags.join(" · "))}</p>${media?.originalTitle && media.originalTitle !== title ? `<p class="original">${escape(media.originalTitle)}</p>` : ""}</div></div>
     <p class="playback"><span>${status || "—"}</span>${progressMarkup(record)}</p>
     ${network.length || showTraffic ? `<section class="detail-network" aria-labelledby="detailNetworkTitle"><h3 id="detailNetworkTitle">NextEmby 播放信息</h3><dl class="detail-fields">${fieldMarkup(network)}${trafficField}</dl></section>` : ""}
-    <dl class="detail-fields">${fieldMarkup(fields)}</dl>
+    <dl class="detail-fields"><div><dt>观看用户</dt><dd><span class="user-identity detail-user">${userAvatar(userName, record.userId)}<span>${escape(userName)}</span></span></dd></div>${fieldMarkup(fields)}</dl>
     ${media?.overview?.trim() ? `<details class="detail-synopsis"><summary>剧情简介</summary><p class="synopsis">${escape(media.overview)}</p></details>` : ""}
     ${unavailable ? '<p class="detail-note">暂时无法读取媒体资料，当前显示播放时保存的信息。</p>' : ""}`;
 }
@@ -821,12 +1029,22 @@ function filterSummary() {
   byId("dateFilter").textContent = date ? `${date} ×` : "";
   byId("dateFilter").setAttribute("aria-label", date ? `清除 ${date} 的筛选` : "清除日期筛选");
 }
+function clearKeyword() {
+  delete state.filters.q;
+  byId("query").value = "";
+  byId("query").focus();
+  state.page = 1;
+  load();
+}
+
 function resetFilters() {
+  byId("to").setCustomValidity("");
   byId("filters").reset();
   byId("searchForm").reset();
   state.filters = {};
   state.page = 1;
   filterSummary();
+  if (document.activeElement === byId("emptyReset")) byId("filterToggle").focus();
   load();
 }
 
@@ -898,6 +1116,19 @@ function bind() {
   byId("theme").onclick = window.journalTheme.toggle;
   byId("theme").addEventListener("click", () => requestAnimationFrame(drawTrafficLine));
   new ResizeObserver(drawTrafficLine).observe(byId("chart"));
+  const phoneOverview = matchMedia("(max-width: 580px)");
+  const dateControl = byId("chartDateControl");
+  const dateInput = byId("chartDate");
+  const trendCaption = byId("chartHint").parentElement;
+  const placeDateControl = () => {
+    const before = phoneOverview.matches ? byId("dayRecords") : trendCaption;
+    if (dateControl.nextElementSibling === before) return;
+    const focused = document.activeElement === dateInput;
+    before.before(dateControl);
+    if (focused) dateInput.focus({ preventScroll: true });
+  };
+  placeDateControl();
+  phoneOverview.addEventListener("change", placeDateControl);
   byId("chartMetric").onclick = event => {
     const button = event.target.closest("[data-metric]");
     if (!button || button.dataset.metric === trendMetric) return;
@@ -962,7 +1193,7 @@ function bind() {
     load();
   };
   for (const id of ["from", "to"]) byId(id).oninput = () => byId("to").setCustomValidity("");
-  byId("clearFilters").onclick = byId("emptyReset").onclick = () => { byId("to").setCustomValidity(""); resetFilters(); };
+  byId("clearFilters").onclick = resetFilters;
   byId("itemFilter").onclick = () => { delete state.filters.item; state.page = 1; filterSummary(); load(); };
   byId("dateFilter").onclick = () => {
     delete state.filters.from;

@@ -32,13 +32,14 @@ func (app *application) routes() map[string]sdk.HandlerFunc {
 		"GET " + routeRoot + "/media/{id}":             app.media,
 		"GET " + routeRoot + "/art/{id}/{kind}":        app.art,
 		"GET " + routeRoot + "/nextemby":               serveAgentPage,
+		"GET " + routeRoot + "/agent-avatar/{id}":      app.agentAvatar,
 		"GET " + routeRoot + "/agent-api/{operation}":  app.agentAPI,
 		"POST " + routeRoot + "/agent-api/{operation}": app.agentAPI,
 	}
 	for name, mediaType := range map[string]string{
 		"app.js": "text/javascript; charset=utf-8", "theme.js": "text/javascript; charset=utf-8",
 		"styles.css": "text/css; charset=utf-8", "agent.js": "text/javascript; charset=utf-8",
-		"agent.css": "text/css; charset=utf-8",
+		"agent.css": "text/css; charset=utf-8", "identity.js": "text/javascript; charset=utf-8",
 	} {
 		routes["GET "+routeRoot+"/"+name] = func(_ *sdk.Host, _ *sdk.Request) *sdk.Response {
 			content, err := assets.ReadFile("assets/" + name)
@@ -338,6 +339,7 @@ func (app *application) recordTraffic(_ *sdk.Host, r *sdk.Request) *sdk.Response
 	}
 	return sdk.JSON(http.StatusOK, map[string]any{
 		"trafficStatus": entry.Row.TrafficStatus, "trafficEstimateMB": entry.Row.TrafficEstimateMB,
+		"trafficEstimateSource": entry.Row.TrafficEstimateSource,
 	})
 }
 

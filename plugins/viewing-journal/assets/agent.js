@@ -1,3 +1,5 @@
+import { hydrateUserAvatars, nextEmbyAvatar } from "./identity.js";
+
 const byId = id => document.getElementById(id);
 const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -17,19 +19,9 @@ const operations = {
     title: "新增用户", fields: [field("user", "用户名"), password, optional(cookies), optional(expiry)],
     effect: "在 NextEmby 创建账号。",
   },
-  "user-settings": {
-    title: "更新用户 Cookie 和缓存路径", fields: [optional(cookies, "留空不提交 Cookie。"), optional(field("cache_path", "缓存路径"), "留空不提交路径。")],
-    help: "至少填写一项。此接口只接收 Cookie 和缓存路径，用户列表的勾选不会指定修改对象。",
-    effect: "向 NextEmby 提交新的 115 Cookie 和缓存路径。",
-  },
   "user-remark": {
     title: "修改备注", fields: [account, field("remark", "新备注", "textarea", { required: false, hint: "留空可清除备注。" })],
     target: true, effect: "保存所填用户的备注。",
-  },
-  "user-edit": {
-    title: "修改账号信息", fields: [account, optional(password, "留空不提交新密码。")],
-    help: "此接口没有独立的原用户名参数，用户列表的勾选不会指定修改对象。",
-    effect: "提交用户名和新密码。",
   },
   "user-expiry": {
     title: "批量修改到期日", batch: { key: "users", fields: [account, expiry], target: "username" },
@@ -50,7 +42,7 @@ const operations = {
   },
   "admin-password": {
     title: "重置管理员密码", fields: [field("username", "新管理员账号"), field("old_cookies", "安全验证 Cookie", "secret"), password],
-    danger: true, effect: "更新 NextEmby 管理员账号和密码。",
+    danger: true, effect: "更新 NextEmby 管理员账号和密码。保存后，请在 NovaEmby 插件设置中同步新凭据。",
   },
   "master-cookie": {
     title: "更换主账号 Cookie", fields: [field("cookie", "新的主账号 115 Cookie", "secret")],
@@ -61,9 +53,9 @@ const operations = {
     effect: "检查当前管理员网盘的挂载状态。",
   },
   "user-group": {
-    title: "更新用户组模板", fields: [toggle("overclock_mode", "网盘秒传策略", "开启超频模式", "关闭超频模式"),
-      field("expire_days", "到期天数", "number", { max: 2147483647, hint: "输入 0 表示不删除。" })],
-    effect: "更新 NextEmby 用户组的网盘策略。",
+    title: "更新用户组策略", fields: [toggle("overclock_mode", "秒传超频", "开启", "关闭"),
+      field("expire_days", "到期账号保留天数", "number", { max: 2147483647, hint: "填 0 可关闭自动删除。" })],
+    danger: true, effect: "同时更新秒传超频和到期账号自动删除策略。",
   },
   "session-kill": {
     title: "踢出播放会话", fields: [field("session_id", "会话 ID", "text", { maxLength: 256 })],
@@ -73,15 +65,31 @@ const operations = {
     title: "发送测试通知", fields: [field("proxy_url", "通知代理地址", "secret", { required: false, hint: "没有代理地址时可留空。" })],
     effect: "向配置的通知渠道发送一条测试广播。",
   },
-  "system-settings": {
-    title: "设置 IP 锁", fields: [toggle("enable_ip_lock", "IP 锁", "开启", "关闭")],
-    wrap: "system", effect: "更改 NextEmby 的 IP 锁设置。",
-  },
   restart: { title: "重启代理服务", danger: true, effect: "触发 NextEmby 代理重启，当前服务可能短暂中断。" },
 };
 
+const systemSettings = {
+  enable_ip_lock: {
+    title: "密码防护", result: "ipLockResult",
+    effect: "更改 NextEmby 登录失败时的 IP 锁定策略。",
+  },
+  disable_web_access: {
+    title: "浏览器访问媒体库", result: "webAccessResult", danger: true,
+    effect: "更改用户通过浏览器访问 NextEmby 媒体库的权限。",
+  },
+  fallback: {
+    title: "回源本地", result: "fallbackResult", wrap: "system",
+    fields: [toggle("fallback_on_fail", "播放失败回源", "开启", "关闭"),
+      toggle("fallback_for_guest", "无账号用户回源", "允许", "禁止"),
+      toggle("fallback_small_file", "小文件回源", "开启", "关闭"),
+      field("fallback_small_file_size", "小文件上限（MB）", "number", { decimal: true, hint: "填写用于判断小文件的大小阈值。" })],
+    help: "请按 NextEmby 后台的现有配置填写本次要保留的设置。",
+    effect: "同时保存三项回源开关和小文件阈值。",
+  },
+};
+
 const page = {
-  tab: "monitor", configured: null, data: {}, selectedUsers: new Set(), read: null, writing: false, command: null,
+  tab: "monitor", configured: null, adminConfigured: false, data: {}, selectedUsers: new Set(), read: null, writing: false, command: null,
 };
 const payloadFor = {
   monitor: ["sys-stats", "active-sessions"], users: ["users-list"], storage: ["cache"], system: [],
@@ -133,6 +141,7 @@ function note(id, text) {
 
 function connection(configured, error = false, adminConfigured = false) {
   page.configured = configured;
+  page.adminConfigured = adminConfigured;
   const view = byId("agentConnection");
   view.dataset.state = error ? "error" : configured ? "ready" : "idle";
   view.textContent = error ? "配置读取失败" : configured === null ? "正在读取配置" : configured
@@ -164,29 +173,54 @@ function cacheTime(value) {
 }
 
 function renderMetrics(data) {
-  const memory = valueText(data.ram_physical_mb);
+  const memory = data.ram_physical_mb;
+  const memoryUsage = memory > 0 ? `${number.format(memory >= 1024 ? memory / 1024 : memory)} ${memory >= 1024 ? "GB" : "MB"}` : "";
   const hasDisk = valueText(data.disk?.used) || valueText(data.disk?.total);
   const disk = hasDisk ? `${size(data.disk?.used)} / ${size(data.disk?.total)}` : "—";
   const metric = (label, value, caption = "") => `<div><dt>${label}</dt><dd><strong>${show(value)}</strong>${caption ? `<small>${escape(caption)}</small>` : ""}</dd></div>`;
-  byId("agentMetrics").innerHTML = [metric("CPU", percentage(data.cpu)), metric("内存", percentage(data.ram), memory ? `${memory} MB 物理内存` : ""),
-    metric("磁盘已用 / 总量", disk, hasDisk ? "GB" : ""), metric("系统下行", rate(data.net?.down)), metric("系统上行", rate(data.net?.up))].join("");
+  byId("agentMetrics").innerHTML = [metric("CPU", percentage(data.cpu)), metric("内存", percentage(data.ram), memoryUsage && `${memoryUsage} 物理内存`),
+    metric("磁盘已用 / 总量", disk, hasDisk ? "GB" : ""), metric("整机下行", rate(data.net?.down)), metric("整机上行", rate(data.net?.up))].join("");
   return "";
+}
+
+const sessionSources = { ORID: "源盘直连", EMBY: "本地直通", SHARE: "分享链接", SHA1: "SHA1 校验命中", O2P: "源网盘秒传", P2P: "分布式秒传", ED2K: "云下载", SHIELD: "NextFind 顶替" };
+
+function sessionProgress(session) {
+  if (session.is_download) return "";
+  const hint = session.is_hint_session || session.playback_hint_title;
+  const position = hint ? session.playback_hint_position_ticks : session.position_ticks;
+  const duration = hint ? session.playback_hint_duration_ticks : session.run_time_ticks;
+  const reported = hint ? session.playback_hint_percentage : session.percentage;
+  const value = reported ?? (Number.isFinite(position) && duration > 0 ? position * 100 / duration : null);
+  if (!Number.isFinite(value)) return "";
+  const percent = Math.round(Math.max(0, Math.min(100, value)));
+  return `<small class="agent-session-progress"><progress max="100" value="${percent}" aria-label="观看进度 ${percent}%"></progress><span>${percent}%</span></small>`;
 }
 
 function renderSessions(sessions) {
   const rows = Array.isArray(sessions) ? sessions : [];
-  byId("sessionCount").textContent = `${number.format(rows.length)} 个会话`;
-  byId("agentSessions").innerHTML = rows.length ? table("sessions", "sessionsHeading", ["观看用户 / 媒体", "设备 / 客户端", "播放地", "视频码率 / CDN 限速", "状态", "操作"], rows.map(session => {
+  const region = byId("agentSessions");
+  byId("sessionCount").textContent = `NextEmby · ${number.format(rows.length)} 个会话`;
+  region.innerHTML = rows.length ? table("sessions", "sessionsHeading", ["观看用户 / 媒体", "设备 / 客户端", "播放地 / 线路", "网络信息", "状态 / 进度", "操作"], rows.map(session => {
     const id = valueText(session.session_id);
+    const userName = session.user_name || session.user_id || "未知用户";
     const client = [session.client_name || session.client, session.app_version].map(valueText).filter(Boolean).join(" · ");
-    const status = session.is_download ? "下载中" : typeof session.is_paused === "boolean" ? (session.is_paused ? "已暂停" : "播放中") : "活跃";
-    const bitrate = mbps(session.bitrate_mbps);
-    const limit = mbps(session.allocated_limit_mbps);
-    return `<tr role="row"><td role="cell" data-label="观看用户 / 媒体"><strong>${show(session.user_name || session.user_id)}</strong><small>${show(session.item_name || session.item_id)}</small></td>
-      <td role="cell" data-label="设备 / 客户端">${show(session.device_name)}<small>${show(client)}</small></td><td role="cell" data-label="播放地">${show(session.location)}</td>
-      <td role="cell" data-label="视频码率 / CDN 限速">${bitrate ? `码率 ${escape(bitrate)}` : "—"}${limit ? `<small>限速 ${escape(limit)}</small>` : ""}</td>
-      <td role="cell" data-label="状态">${status}${session.is_over_limit ? "<small>超限</small>" : ""}</td><td role="cell" class="agent-col-action">${id ? `<button class="agent-text agent-danger" type="button" data-operation="session-kill" data-session="${escape(id)}" aria-label="踢出 ${escape(session.user_name || id)} 的播放会话">踢出会话</button>` : "—"}</td></tr>`;
+    const title = session.playback_hint_title || session.item_name || session.item_id;
+    const media = [...new Set([session.series_name, title, session.episode_title].filter(Boolean))].join(" · ");
+    const status = session.is_download ? "下载中" : session.is_hint_session || session.playback_hint_title ? "播放提示"
+      : session.is_paused === true ? "已暂停" : session.is_paused === false ? "播放中" : "活跃";
+    const route = [session.playback_mode === "omni" ? "NextFind 超维" : "", sessionSources[session.source_tag]].filter(Boolean).join(" · ");
+    const rates = [["码率", mbps(session.bitrate_mbps)], ["CDN 限速", mbps(session.allocated_limit_mbps)], ["速度", valueText(session.speed)]]
+      .filter(([, value]) => value).map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join("");
+    return `<tr role="row"><td role="cell" data-label="观看用户 / 媒体"><span class="user-identity agent-user">${nextEmbyAvatar(userName, session.user_id, session.avatar_version)}<strong>${show(userName)}</strong></span><small>${show(media)}</small></td>
+      <td role="cell" data-label="设备 / 客户端">${show(session.device_name)}${client ? `<small>${escape(client)}</small>` : ""}</td>
+      <td role="cell" data-label="播放地 / 线路">${show(session.location)}${route ? `<small>${escape(route)}</small>` : ""}</td>
+      <td role="cell" data-label="网络信息">${rates ? `<dl class="agent-session-rates">${rates}</dl>` : "—"}</td>
+      <td role="cell" data-label="状态 / 进度"><span class="agent-session-status"${status === "播放中" ? " data-playing" : ""}>${status}</span>${sessionProgress(session)}
+        ${session.is_over_limit ? '<small class="agent-danger">超限</small>' : ""}</td>
+      <td role="cell" class="agent-col-action">${id ? `<button class="agent-text agent-danger" type="button" data-operation="session-kill" data-session="${escape(id)}" aria-label="踢出 ${escape(session.user_name || id)} 的会话">踢出会话</button>` : "—"}</td></tr>`;
   }).join("")) : "";
+  hydrateUserAvatars(region);
   setOperations();
   return rows.length ? "" : "当前没有活跃会话。";
 }
@@ -201,8 +235,12 @@ let savedRemark;
 function renderUsers(data) {
   const query = userSearchQuery();
   const all = Array.isArray(data.users) ? data.users : [];
+  const partial = data.total > all.length;
   const serverNames = new Set(all.map(user => user.username));
-  for (const username of page.selectedUsers) if (!serverNames.has(username)) page.selectedUsers.delete(username);
+  if (!partial) {
+    for (const username of page.selectedUsers) if (!serverNames.has(username)) page.selectedUsers.delete(username);
+  }
+  note("usersPartial", partial ? `已加载 ${number.format(all.length)} / ${number.format(data.total)} 个账号，搜索范围限于已加载的账号。可刷新重试。` : "");
   const shown = all.filter(user => matchesUser(user, query));
   const region = byId("agentUsers");
   const focused = region.contains(document.activeElement) ? document.activeElement : null;
@@ -210,13 +248,14 @@ function renderUsers(data) {
     const name = valueText(user.username);
     const saved = savedRemark?.username === name && savedRemark.remark === (user.remark || "");
     return `<tr role="row"><td role="cell" class="agent-col-check"><label class="agent-check"><input type="checkbox" data-username="${escape(name)}" aria-label="选择 ${escape(name)}"${page.selectedUsers.has(name) ? " checked" : ""}></label></td>
-      <td role="cell" data-label="用户名"><strong>${show(name)}</strong></td><td role="cell" data-label="备注" class="agent-user-remark"><span>${show(user.remark)}</span>${saved ? '<small class="agent-remark-saved">已保存</small>' : ""}</td>
+      <td role="cell" data-label="用户名"><span class="user-identity agent-user">${nextEmbyAvatar(name, user.emby_id, user.avatar_version)}<strong>${show(name)}</strong></span></td><td role="cell" data-label="备注" class="agent-user-remark"><span>${show(user.remark)}</span>${saved ? '<small class="agent-remark-saved">已保存</small>' : ""}</td>
       <td role="cell" data-label="到期日">${show(user.expiry_date)}</td><td role="cell" data-label="访问状态">${show(accessState(user))}</td>
       <td role="cell" class="agent-col-action"><div class="agent-user-actions">
         <button class="agent-text" type="button" data-operation="user-remark" data-username="${escape(name)}" aria-label="修改 ${escape(name)} 的备注">改备注</button>
         <button class="agent-text" type="button" data-user-detail="${escape(name)}" aria-label="查看 ${escape(name)} 的档案">查看档案</button>
       </div></td></tr>`;
   }).join("")) : "";
+  hydrateUserAvatars(region);
   setOperations();
   if (focused) {
     const key = focused.hasAttribute("data-user-detail") ? "data-user-detail" : "data-username";
@@ -224,7 +263,7 @@ function renderUsers(data) {
       element.tagName === focused.tagName && element.getAttribute(key) === focused.getAttribute(key));
     (replacement || byId("agentUserSearch")).focus({ preventScroll: true });
   }
-  selectionStatus(shown.length, data.total ?? all.length);
+  selectionStatus(shown.length, all.length);
   const showReceipt = savedRemark?.query === query && !shown.some(user => user.username === savedRemark.username);
   byId("remarkSavedNotice").classList.toggle("sr-only", !showReceipt);
   return shown.length ? "" : query ? "没有找到匹配的用户。" : "用户清单为空。";
@@ -265,17 +304,18 @@ function userProfile(username) {
   const totals = pairs([["近 24 小时记录数", stats?.count_24h], ["近 24 小时时长", stats?.dur_1d_str],
     ["近 30 天记录数", stats?.count_30d], ["近 30 天时长", stats?.dur_30d_str]]);
   const trafficNotice = page.data["users-list"]?.trafficAvailable === false;
-  byId("userDetailTitle").textContent = user.username;
+  byId("userDetailTitle").innerHTML = `${nextEmbyAvatar(user.username, user.emby_id, user.avatar_version)}<span>${escape(user.username)}</span>`;
   byId("userDetailBody").innerHTML = `<dl class="agent-profile">${details}</dl>
     ${traffic || trafficNotice ? `<h3 class="agent-profile-heading">账号流量</h3>
       ${traffic ? `<dl class="agent-profile">${traffic}</dl>` : ""}
       ${trafficNotice ? '<p class="agent-empty">暂时无法读取管理员流量统计。</p>' : ""}` : ""}
     ${totals ? `<h3 class="agent-profile-heading">账号活动汇总</h3><dl class="agent-profile">${totals}</dl>` : ""}`;
   profile.showModal();
+  hydrateUserAvatars(profile);
   byId("userDetailBody").scrollTop = 0;
 }
 
-function selectionStatus(visible = byId("agentUsers").querySelectorAll("tbody tr").length, total = page.data["users-list"]?.total ?? users().length) {
+function selectionStatus(visible = byId("agentUsers").querySelectorAll("tbody tr").length, total = users().length) {
   const selected = page.selectedUsers.size;
   const visibleSelected = byId("agentUsers").querySelectorAll('input[data-username]:checked').length;
   const hidden = selected - visibleSelected;
@@ -420,7 +460,11 @@ function fieldControl(definition, supplied) {
   } else {
     control = document.createElement("input");
     control.type = definition.type === "secret" ? "password" : definition.type;
-    if (definition.type === "number") { control.min = "0"; control.step = "1"; control.max = String(definition.max); }
+    if (definition.type === "number") {
+      control.min = "0";
+      control.step = definition.decimal ? "any" : "1";
+      if (definition.max !== undefined) control.max = String(definition.max);
+    }
     if (definition.maxLength) control.maxLength = definition.maxLength;
   }
   control.name = definition.key;
@@ -473,7 +517,8 @@ function batchEditor(definition, selected) {
 
 function openOperation(button) {
   const name = button.dataset.operation;
-  const operation = operations[name];
+  const setting = button.dataset.setting;
+  const operation = name === "system-settings" ? systemSettings[setting] : operations[name];
   if (!operation || !page.configured || page.writing || dialog.open) return;
   const selected = Array.from(page.selectedUsers);
   const remarkUser = name === "user-remark" && button.dataset.username
@@ -504,10 +549,12 @@ function openOperation(button) {
   if (session) {
     confirm({ session_id: button.dataset.session }, [
       ["观看用户", valueText(session.user_name || session.user_id) || "未知"],
-      ["媒体", valueText(session.item_name || session.item_id) || "未知"],
+      ["媒体", valueText(session.playback_hint_title || session.item_name || session.item_id) || "未知"],
       ["设备", [session.device_name, session.client_name || session.client].map(valueText).filter(Boolean).join(" · ") || "未知"],
       ["会话 ID", button.dataset.session],
     ]);
+  } else if (setting && button.dataset.value !== undefined) {
+    confirm({ system: { [setting]: button.dataset.value === "true" } }, [[operation.title, button.textContent.trim()]]);
   } else if (!fields.children.length) confirm({}, []);
   else fields.querySelector("input:not([readonly]), select, textarea")?.focus();
 }
@@ -524,7 +571,10 @@ function collect(scope, definitions) {
     else value = raw.trim();
     if ((typeof value === "string" && !value && definition.required) || (Array.isArray(value) && !value.length)) throw new Error(`请输入${definition.label}。`);
     if (value === "" && definition.omitEmpty) continue;
-    if (definition.type === "number" && (!Number.isSafeInteger(value) || value < 0)) throw new Error(`请输入有效的${definition.label}。`);
+    if (definition.type === "number" && (raw === "" || value < 0 ||
+        (definition.decimal ? !Number.isFinite(value) : !Number.isSafeInteger(value)))) {
+      throw new Error(`请输入有效的${definition.label}。`);
+    }
     body[definition.key] = value;
     const summary = definition.type === "secret" ? (value ? "已填写" : "未填写")
       : definition.type === "boolean" ? (value ? definition.yes : definition.no)
@@ -550,7 +600,6 @@ function readOperation(operation) {
     return { body: { [batch.key]: body }, review };
   }
   const input = collect(fields, operation.fields || []);
-  if (page.command.name === "user-settings" && !Object.keys(input.body).length) throw new Error("请至少填写一项用户设置。");
   if (operation.wrap) input.body = { [operation.wrap]: input.body };
   return input;
 }
@@ -600,6 +649,9 @@ function successMessage(command, result) {
     return result.data.valid ? "网盘挂载检查通过。" : "网盘检查返回异常，请到 NextEmby 检查管理员网盘。";
   }
   if (result.data?.valid === false) return message || "请求已处理，115 Cookie 校验未通过。";
+  if (command.name === "admin-password" && page.adminConfigured) {
+    return "NextEmby 已接受重置请求。请在 NovaEmby 插件设置中同步新的管理员账号和密码。";
+  }
   return message || (command.name === "restart" ? "已提交重启请求。服务恢复后刷新。" : `${command.operation.title}已完成。`);
 }
 
@@ -613,6 +665,9 @@ async function submit(event) {
     return;
   }
   note("operationError", "");
+  note("agentResult", "");
+  const settingReceipt = command.operation.result;
+  if (settingReceipt) note(settingReceipt, "");
   if (command.name === "user-remark") page.read?.abort();
   writeState(true);
   let applied = false;
@@ -620,6 +675,10 @@ async function submit(event) {
     const result = await api(command.name, { body: command.body });
     if (command.name === "user-remark" && result.data?.valid !== false) {
       showRemarkSaved(command.body.username, command.body.remark);
+    } else if (settingReceipt) {
+      const selected = command.trigger.dataset.value === undefined ? "" : command.trigger.textContent.trim();
+      note(settingReceipt, result.data?.valid === false ? successMessage(command, result)
+        : selected ? `本次提交：${selected}，NextEmby 已确认保存。` : "NextEmby 已确认保存本次回源设置。");
     } else {
       note("agentResult", successMessage(command, result));
     }
@@ -633,7 +692,7 @@ async function submit(event) {
   }
   if (applied) {
     dialog.close();
-    if (command.name !== "restart" && command.name !== "user-remark") reload();
+    if (command.name !== "restart" && command.name !== "user-remark" && !settingReceipt) reload();
   }
 }
 
